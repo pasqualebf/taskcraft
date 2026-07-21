@@ -1,0 +1,13 @@
+{
+  "name": "taskcraft-recordatorios",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Backend de recordatorios push para TaskCraft (se ejecuta con GitHub Actions).",
+  "scripts": {
+    "recordatorios": "node enviar-recordatorios.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}

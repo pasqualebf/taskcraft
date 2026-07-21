@@ -1,0 +1,1404 @@
+<!DOCTYPE html>
+<html lang="es" class="h-full bg-slate-950 text-slate-100">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>TaskCraft · Tareas y Listas</title>
+
+  <!-- ===== PWA (instalar en el teléfono) ===== -->
+  <meta name="theme-color" content="#FAF8F4">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="TaskCraft">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    /* ===== PALETA "ARENA CÁLIDA" ===== */
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              50:  '#1C1A17', 100: '#2A2824', 200: '#38352F', 300: '#4A463F',
+              400: '#6E6A62', 500: '#86817A', 600: '#A09B92',
+              700: '#E4DFD5', 800: '#ECE8E1', 900: '#FFFFFF', 950: '#FAF8F4'
+            },
+            indigo: {
+              200: '#2E6299', 300: '#3B7EC4', 400: '#3B7EC4', 500: '#3B7EC4',
+              600: '#4A90D9', 700: '#2F6DB0', 800: '#C4DCF2', 900: '#D3E6F8', 950: '#EAF2FB'
+            },
+            violet: { 500: '#6BA8E0' },
+            emerald: {
+              300: '#3FA971', 400: '#2F9E73', 500: '#3FA971', 800: '#BFE3CD', 950: '#EAF6EF'
+            },
+            rose: {
+              300: '#C6403C', 400: '#D9534F', 500: '#D9534F', 800: '#EBC2C2', 900: '#F2D3D3', 950: '#FBECEC'
+            },
+            amber: {
+              300: '#C79A3A', 400: '#B5822C', 500: '#D9A441', 800: '#EAD8AE', 950: '#FBF3E2'
+            }
+          },
+          boxShadow: {
+            card: '0 1px 2px rgba(43,42,38,0.04), 0 10px 24px -14px rgba(43,42,38,0.18)'
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Iconos Lucide -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- ===== FIREBASE: sincronización + notificaciones push ===== -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getMessaging, getToken, onMessage } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-messaging.js";
+
+    // 👇 Tu configuración de Firebase
+    const firebaseConfig = {
+      apiKey: "AIzaSyDggMRl4enEvsfFzZ70CxLGBrnS8lbvgLs",
+      authDomain: "taskcraft-73609.firebaseapp.com",
+      projectId: "taskcraft-73609",
+      storageBucket: "taskcraft-73609.firebasestorage.app",
+      messagingSenderId: "742157542767",
+      appId: "1:742157542767:web:145a4ee3d8b2b264b0749a"
+    };
+
+    // 👇 Para las notificaciones push: pega aquí tu "Clave VAPID"
+    //    (Firebase Console → Configuración → Cloud Messaging → Certificados push web)
+    const VAPID_KEY = "BHxLAFWRXC35Db1aiXd4DrcaIa22ROhb-d9Mhr5Krd-R0UhnyJROPft7MDibbH9L_Q6p3CUkHSIERr2h4PnZBGE";
+
+    let app = null, auth = null, db = null, messaging = null;
+    let currentCode = null, unsub = null, ready = false;
+
+    function isConfigured() {
+      return firebaseConfig.apiKey && !firebaseConfig.apiKey.includes("PON-AQUI");
+    }
+    function ensureApp() {
+      if (!isConfigured()) return null;
+      if (!app) { app = initializeApp(firebaseConfig); auth = getAuth(app); }
+      return app;
+    }
+
+    window.TaskSync = {
+      configured: isConfigured(),
+
+      async connect(code) {
+        if (!isConfigured()) { window.onSyncStatus && window.onSyncStatus("unconfigured"); return; }
+        try {
+          ensureApp();
+          await signInAnonymously(auth);
+          db = getFirestore(app);
+          currentCode = String(code).toLowerCase().trim().replace(/\s+/g, "-");
+          if (unsub) { unsub(); unsub = null; }
+          const ref = doc(db, "familias", currentCode);
+          window.onSyncStatus && window.onSyncStatus("connecting");
+          unsub = onSnapshot(ref, (snap) => {
+            ready = true;
+            const data = snap.exists() ? snap.data() : null;
+            if (data && data.payload) window.onRemoteData && window.onRemoteData(data.payload);
+            else window.onRemoteEmpty && window.onRemoteEmpty();
+            window.onSyncStatus && window.onSyncStatus("online");
+          }, (err) => {
+            console.warn("Firestore listener error:", err);
+            window.onSyncStatus && window.onSyncStatus("error");
+          });
+        } catch (e) {
+          console.error("Firebase connect error:", e);
+          window.onSyncStatus && window.onSyncStatus("error");
+        }
+      },
+
+      async push(payload) {
+        if (!db || !currentCode || !ready) return;
+        try {
+          await setDoc(doc(db, "familias", currentCode), { payload, updatedAt: new Date().toISOString() });
+        } catch (e) {
+          console.warn("Firestore push error:", e);
+          window.onSyncError && window.onSyncError(e.code || e.message || "error");
+        }
+      }
+    };
+
+    window.TaskNotify = {
+      supported: ('Notification' in window) && ('serviceWorker' in navigator),
+
+      async enable() {
+        if (!isConfigured()) { window.onNotifyStatus && window.onNotifyStatus("unconfigured"); return; }
+        if (!this.supported) { window.onNotifyStatus && window.onNotifyStatus("unsupported"); return; }
+        if (VAPID_KEY.includes("PON-AQUI")) { window.onNotifyStatus && window.onNotifyStatus("no-vapid"); return; }
+        try {
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") { window.onNotifyStatus && window.onNotifyStatus("denied"); return; }
+          ensureApp();
+          messaging = getMessaging(app);
+          const reg = await navigator.serviceWorker.register("firebase-messaging-sw.js", { scope: "/firebase-cloud-messaging-push-scope" });
+          const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+          if (!token) { window.onNotifyStatus && window.onNotifyStatus("error"); return; }
+          onMessage(messaging, (payload) => { window.onForegroundPush && window.onForegroundPush(payload); });
+          window.onNotifyToken && window.onNotifyToken(token);
+          window.onNotifyStatus && window.onNotifyStatus("granted");
+        } catch (e) {
+          console.error("Notify enable error:", e);
+          window.onNotifyStatus && window.onNotifyStatus("error");
+        }
+      }
+    };
+  </script>
+
+  <style>
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #D8D2C8; border-radius: 9999px; }
+    button, input, select, textarea { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    input[type="checkbox"] { accent-color: #4A90D9; width: 1rem; height: 1rem; }
+    .scrollbar-none::-webkit-scrollbar { display: none; }
+    @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+    .animate-pop { animation: pop .22s ease-out both; }
+    body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  </style>
+</head>
+
+<body class="h-full font-sans antialiased bg-slate-950 text-slate-100 flex flex-col min-h-full select-none">
+
+  <!-- ================= BARRA SUPERIOR ================= -->
+  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 py-3 flex items-center justify-between shadow-md">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+        <i data-lucide="check-check" class="w-6 h-6 text-white"></i>
+      </div>
+      <div>
+        <h1 class="text-lg font-bold tracking-tight bg-gradient-to-r from-slate-100 to-indigo-600 bg-clip-text text-transparent">TaskCraft</h1>
+        <div class="flex items-center gap-1.5 text-xs text-slate-400">
+          <span id="syncStatusBadge" class="inline-block w-2 h-2 rounded-full bg-slate-500"></span>
+          <span id="syncStatusText">Modo Local</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5">
+      <button id="installBtn" onclick="triggerInstall()" class="hidden items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-2 rounded-xl text-xs font-medium border border-slate-700 transition active:scale-95">
+        <i data-lucide="download" class="w-4 h-4"></i><span class="hidden sm:inline">Instalar</span>
+      </button>
+      <button onclick="openNotifyModal()" class="p-2.5 rounded-xl bg-slate-800 border border-slate-700 hover:bg-slate-700 text-slate-400 transition" title="Notificaciones">
+        <i data-lucide="bell" class="w-5 h-5"></i>
+      </button>
+      <button onclick="openSyncModal()" class="p-2.5 rounded-xl bg-slate-800 border border-slate-700 hover:bg-slate-700 text-indigo-300 transition" title="Sincronizar con tu pareja">
+        <i data-lucide="users" class="w-5 h-5"></i>
+      </button>
+      <button onclick="openCreateModal()" class="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-xl text-sm font-medium shadow-md shadow-indigo-600/30 transition active:scale-95">
+        <i data-lucide="plus" class="w-4 h-4"></i><span class="hidden sm:inline">Nueva</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ================= CONTENIDO ================= -->
+  <main class="flex-1 max-w-4xl w-full mx-auto p-4 md:p-6 space-y-5 pb-28">
+
+    <!-- Pestañas -->
+    <div class="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800/80">
+      <button onclick="switchTab('active')" id="tabActiveBtn" class="tab-btn flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition bg-indigo-600 text-white shadow-sm">
+        <i data-lucide="list-todo" class="w-4 h-4"></i><span>Pendientes</span>
+        <span id="activeCountBadge" class="ml-0.5 px-1.5 py-0.5 text-xs bg-indigo-950 text-indigo-200 rounded-full font-bold">0</span>
+      </button>
+      <button onclick="switchTab('auto')" id="tabAutoBtn" class="tab-btn flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-slate-200">
+        <i data-lucide="repeat" class="w-4 h-4"></i><span>Automáticas</span>
+        <span id="autoCountBadge" class="ml-0.5 px-1.5 py-0.5 text-xs bg-slate-800 text-slate-300 rounded-full font-bold">0</span>
+      </button>
+      <button onclick="switchTab('history')" id="tabHistoryBtn" class="tab-btn flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-slate-200">
+        <i data-lucide="history" class="w-4 h-4"></i><span>Historial</span>
+        <span id="historyCountBadge" class="ml-0.5 px-1.5 py-0.5 text-xs bg-slate-800 text-slate-300 rounded-full font-bold">0</span>
+      </button>
+    </div>
+
+    <!-- ===== VISTA: PENDIENTES ===== -->
+    <div id="viewActive" class="space-y-4">
+      <div class="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+        <div id="catFilterActive" class="flex items-center gap-2"></div>
+        <button onclick="openCategoriesModal()" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-slate-500 border border-dashed border-slate-700 hover:text-indigo-400 hover:border-indigo-300 transition flex items-center gap-1">
+          <i data-lucide="settings-2" class="w-3.5 h-3.5"></i> Categorías
+        </button>
+      </div>
+
+      <div class="relative">
+        <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500"></i>
+        <input type="text" id="searchInput" oninput="renderTasks()" placeholder="Buscar en tus listas..." class="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:border-indigo-500/50 transition shadow-sm">
+      </div>
+
+      <div id="taskList" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start"></div>
+
+      <div id="emptyActiveState" class="hidden text-center py-12 px-4 border border-dashed border-slate-800 rounded-2xl bg-slate-900/40">
+        <div class="w-16 h-16 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-3 text-slate-500">
+          <i data-lucide="sparkles" class="w-8 h-8"></i>
+        </div>
+        <h3 class="text-base font-semibold text-slate-300">¡Todo al día!</h3>
+        <p class="text-xs text-slate-500 max-w-sm mx-auto mt-1">No hay tareas pendientes aquí. Toca "Nueva" para crear una, o crea una tarea automática.</p>
+        <button onclick="openCreateModal()" class="mt-4 inline-flex items-center gap-2 text-xs font-medium bg-indigo-600/15 text-indigo-300 border border-indigo-500/30 px-4 py-2 rounded-xl hover:bg-indigo-600/25 transition">
+          <i data-lucide="plus" class="w-4 h-4"></i> Crear mi primera lista
+        </button>
+      </div>
+    </div>
+
+    <!-- ===== VISTA: AUTOMÁTICAS ===== -->
+    <div id="viewAuto" class="hidden space-y-4">
+      <div class="flex items-center justify-between bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+        <div class="text-xs text-slate-400">Tareas que se crean solas en las fechas que programes.</div>
+        <button onclick="openScheduleModal()" class="text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 flex items-center gap-1 px-3 py-1.5 rounded-lg transition shadow-sm">
+          <i data-lucide="plus" class="w-3.5 h-3.5"></i> Nueva automática
+        </button>
+      </div>
+      <div id="scheduleList" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start"></div>
+      <div id="emptyAutoState" class="hidden text-center py-12 px-4 border border-dashed border-slate-800 rounded-2xl bg-slate-900/40">
+        <div class="w-14 h-14 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-2 text-slate-500">
+          <i data-lucide="calendar-clock" class="w-7 h-7"></i>
+        </div>
+        <h3 class="text-sm font-medium text-slate-400">Sin tareas automáticas</h3>
+        <p class="text-xs text-slate-500 mt-1 max-w-sm mx-auto">Ej: "Pagar la renta" el 20 de cada mes, o "Comprar filtros de aire" cada 4 meses. Se crearán solas y te avisarán.</p>
+        <button onclick="openScheduleModal()" class="mt-4 inline-flex items-center gap-2 text-xs font-medium bg-indigo-600/15 text-indigo-300 border border-indigo-500/30 px-4 py-2 rounded-xl hover:bg-indigo-600/25 transition">
+          <i data-lucide="plus" class="w-4 h-4"></i> Crear tarea automática
+        </button>
+      </div>
+    </div>
+
+    <!-- ===== VISTA: HISTORIAL ===== -->
+    <div id="viewHistory" class="hidden space-y-4">
+      <div id="catFilterHistory" class="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none"></div>
+      <div class="flex items-center justify-between bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+        <div class="text-xs text-slate-400">Tareas completadas, con fecha y "hace cuánto".</div>
+        <button onclick="clearHistory()" class="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1 px-2.5 py-1 bg-rose-950/40 border border-rose-900/50 rounded-lg transition">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Vaciar
+        </button>
+      </div>
+      <div id="historyList" class="space-y-4"></div>
+      <div id="emptyHistoryState" class="hidden text-center py-12 px-4 border border-dashed border-slate-800 rounded-2xl bg-slate-900/40">
+        <div class="w-12 h-12 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-2 text-slate-500">
+          <i data-lucide="clock" class="w-6 h-6"></i>
+        </div>
+        <h3 class="text-sm font-medium text-slate-400">Sin historial aún</h3>
+        <p class="text-xs text-slate-500 mt-1">Cuando completes una tarea aparecerá aquí con su fecha.</p>
+      </div>
+    </div>
+  </main>
+
+  <!-- Botón flotante (móvil) -->
+  <div class="fixed bottom-6 right-6 sm:hidden z-40">
+    <button onclick="openCreateModal()" class="w-14 h-14 bg-indigo-600 active:bg-indigo-700 text-white rounded-full flex items-center justify-center shadow-2xl shadow-indigo-600/50" aria-label="Nueva tarea">
+      <i data-lucide="plus" class="w-7 h-7"></i>
+    </button>
+  </div>
+
+  <!-- ================= MODAL: CREAR / EDITAR TAREA ================= -->
+  <div id="modalTask" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 opacity-0 pointer-events-none transition-opacity duration-200">
+    <div class="bg-slate-900 border border-slate-800 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <h3 id="modalTitle" class="text-base font-bold text-slate-100 flex items-center gap-2"><i data-lucide="pen-tool" class="w-5 h-5 text-indigo-400"></i> Nueva tarea</h3>
+        <button onclick="closeCreateModal()" class="text-slate-400 hover:text-slate-100 p-1 rounded-lg hover:bg-slate-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 mb-1.5">FORMATO</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" onclick="selectTypeInModal('mercado')" id="typeBtnMercado" class="type-selector-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">🛒</span><span class="text-xs font-medium text-slate-300">Mercado</span></button>
+            <button type="button" onclick="selectTypeInModal('nota')" id="typeBtnNota" class="type-selector-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">📝</span><span class="text-xs font-medium text-slate-300">Nota</span></button>
+            <button type="button" onclick="selectTypeInModal('rapida')" id="typeBtnRapida" class="type-selector-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">⚡</span><span class="text-xs font-medium text-slate-300">Rápida</span></button>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 mb-1">TÍTULO</label>
+          <input type="text" id="inputTitle" placeholder="Ej: Compras del mes, Reparar la llave..." class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 transition">
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 mb-1">CATEGORÍA</label>
+            <select id="inputCategory" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"></select>
+          </div>
+          <div id="fieldPriority">
+            <label class="block text-xs font-semibold text-slate-400 mb-1">PRIORIDAD</label>
+            <select id="selectPriority" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+              <option value="baja">🔵 Normal</option><option value="media">🟡 Media</option><option value="alta">🔴 Alta</option>
+            </select>
+          </div>
+        </div>
+        <div id="fieldDescription">
+          <label class="block text-xs font-semibold text-slate-400 mb-1">NOTAS / DETALLES <span class="text-slate-600">(opcional)</span></label>
+          <textarea id="inputDescription" rows="2" placeholder="Añade detalles importantes..." class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-indigo-500 transition resize-none"></textarea>
+        </div>
+        <div id="fieldSubitems" class="space-y-2">
+          <label class="block text-xs font-semibold text-slate-400" id="subitemsLabel">ELEMENTOS</label>
+          <div class="flex gap-2">
+            <input type="text" id="inputSubitemText" onkeydown="if(event.key==='Enter'){event.preventDefault(); addSubitemFromInput();}" placeholder="Escribe y presiona Enter..." class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-indigo-500 transition">
+            <button type="button" onclick="addSubitemFromInput()" class="bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/30 px-3 py-2 rounded-xl text-xs font-medium transition"><i data-lucide="plus" class="w-4 h-4"></i></button>
+          </div>
+          <div id="modalSubitemsList" class="space-y-1.5 max-h-40 overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-end gap-2">
+        <button onclick="closeCreateModal()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-200">Cancelar</button>
+        <button onclick="saveTaskFromModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/30 transition">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: TAREA AUTOMÁTICA ================= -->
+  <div id="modalSchedule" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 opacity-0 pointer-events-none transition-opacity duration-200">
+    <div class="bg-slate-900 border border-slate-800 w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <h3 id="scheduleModalTitle" class="text-base font-bold text-slate-100 flex items-center gap-2"><i data-lucide="repeat" class="w-5 h-5 text-indigo-400"></i> Nueva tarea automática</h3>
+        <button onclick="closeScheduleModal()" class="text-slate-400 hover:text-slate-100 p-1 rounded-lg hover:bg-slate-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 mb-1.5">FORMATO</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" onclick="selectScheduleType('mercado')" id="schedTypeBtnMercado" class="sched-type-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">🛒</span><span class="text-xs font-medium text-slate-300">Mercado</span></button>
+            <button type="button" onclick="selectScheduleType('nota')" id="schedTypeBtnNota" class="sched-type-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">📝</span><span class="text-xs font-medium text-slate-300">Nota</span></button>
+            <button type="button" onclick="selectScheduleType('rapida')" id="schedTypeBtnRapida" class="sched-type-btn flex flex-col items-center justify-center p-3 rounded-xl border border-slate-800 bg-slate-950 hover:border-indigo-500/50 transition"><span class="text-xl mb-1">⚡</span><span class="text-xs font-medium text-slate-300">Rápida</span></button>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-400 mb-1">TÍTULO</label>
+          <input type="text" id="schedTitle" placeholder="Ej: Pagar la renta de los teléfonos" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 transition">
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 mb-1">CATEGORÍA</label>
+            <select id="schedCategory" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 mb-1">PRIORIDAD</label>
+            <select id="schedPriority" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+              <option value="baja">🔵 Normal</option><option value="media">🟡 Media</option><option value="alta">🔴 Alta</option>
+            </select>
+          </div>
+        </div>
+        <div id="schedFieldSubitems" class="space-y-2">
+          <label class="block text-xs font-semibold text-slate-400">ELEMENTOS (plantilla, opcional)</label>
+          <div class="flex gap-2">
+            <input type="text" id="schedSubInput" onkeydown="if(event.key==='Enter'){event.preventDefault(); addSchedSubitem();}" placeholder="Escribe y presiona Enter..." class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-indigo-500 transition">
+            <button type="button" onclick="addSchedSubitem()" class="bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/30 px-3 py-2 rounded-xl text-xs font-medium transition"><i data-lucide="plus" class="w-4 h-4"></i></button>
+          </div>
+          <div id="schedSubList" class="space-y-1.5 max-h-32 overflow-y-auto pr-1"></div>
+        </div>
+
+        <div class="border-t border-slate-800 pt-4 space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-400 mb-1">¿QUÉ DÍA DEBE APARECER LA PRIMERA VEZ?</label>
+            <input type="date" id="schedDate" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 transition">
+          </div>
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input type="checkbox" id="schedRepeat" checked onchange="toggleRepeatUI()">
+            <span class="text-sm text-slate-200 font-medium">Repetir</span>
+          </label>
+          <div id="schedRepeatRow" class="flex items-center gap-2 text-sm text-slate-300 pl-1">
+            <span>Cada</span>
+            <input type="number" id="schedEvery" min="1" value="1" class="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-sm text-center focus:outline-none focus:border-indigo-500">
+            <select id="schedUnit" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-indigo-500">
+              <option value="day">días</option><option value="week">semanas</option><option value="month" selected>meses</option>
+            </select>
+          </div>
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input type="checkbox" id="schedNotify" checked>
+            <span class="text-sm text-slate-200 font-medium">Enviarme notificación al crearse</span>
+          </label>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-end gap-2">
+        <button onclick="closeScheduleModal()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-200">Cancelar</button>
+        <button onclick="saveSchedule()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/30 transition">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: CATEGORÍAS ================= -->
+  <div id="modalCategories" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 opacity-0 pointer-events-none transition-opacity duration-200">
+    <div class="bg-slate-900 border border-slate-800 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-100 flex items-center gap-2"><i data-lucide="tags" class="w-5 h-5 text-indigo-400"></i> Categorías</h3>
+        <button onclick="closeCategoriesModal()" class="text-slate-400 hover:text-slate-100 p-1 rounded-lg hover:bg-slate-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4">
+        <div class="space-y-2">
+          <label class="block text-xs font-semibold text-slate-400" id="catFormLabel">NUEVA CATEGORÍA</label>
+          <div class="flex gap-2">
+            <input type="text" id="catEmojiInput" maxlength="2" placeholder="🏠" class="w-14 text-center bg-slate-950 border border-slate-800 rounded-xl px-2 py-2.5 text-lg focus:outline-none focus:border-indigo-500">
+            <input type="text" id="catNameInput" placeholder="Nombre (ej: Hogar)" onkeydown="if(event.key==='Enter'){saveCategory();}" class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500">
+          </div>
+          <div id="catColorSwatches" class="flex items-center gap-2 flex-wrap pt-1"></div>
+          <button onclick="saveCategory()" id="catSaveBtn" class="w-full mt-1 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition flex items-center justify-center gap-1.5">
+            <i data-lucide="plus" class="w-4 h-4"></i> Agregar categoría
+          </button>
+        </div>
+        <div class="border-t border-slate-800 pt-3">
+          <div class="text-xs font-semibold text-slate-400 mb-2">TUS CATEGORÍAS</div>
+          <div id="categoriesList" class="space-y-1.5"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: NOTIFICACIONES ================= -->
+  <div id="modalNotify" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 opacity-0 pointer-events-none transition-opacity duration-200">
+    <div class="bg-slate-900 border border-slate-800 w-full max-w-md rounded-2xl shadow-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-slate-100 flex items-center gap-2"><i data-lucide="bell" class="w-5 h-5 text-indigo-400"></i> Notificaciones</h3>
+        <button onclick="closeNotifyModal()" class="text-slate-400 hover:text-slate-100 p-1 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-sm">
+          <span id="notifyDot" class="inline-block w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="notifyStatusText" class="text-slate-300 font-medium">Desactivadas</span>
+        </div>
+        <button id="btnEnableNotify" onclick="enableNotifications()" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition">Activar</button>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold text-slate-400 mb-1.5">¿QUÉ TAN SEGUIDO QUIERES QUE TE AVISE?</label>
+        <select id="reminderMode" onchange="onReminderModeChange()" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500">
+          <option value="due-only">Solo cuando vence una tarea automática</option>
+          <option value="daily">Un resumen diario de lo pendiente</option>
+          <option value="off">No enviar recordatorios</option>
+        </select>
+      </div>
+      <div id="dailyTimeRow" class="hidden">
+        <label class="block text-xs font-semibold text-slate-400 mb-1">HORA DEL RESUMEN</label>
+        <input type="time" id="dailyTime" value="08:00" onchange="saveNotifySettings()" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500">
+      </div>
+
+      <div class="bg-indigo-950/50 border border-indigo-900/60 p-3 rounded-xl text-xs text-indigo-300/90 leading-relaxed">
+        Para que las notificaciones lleguen aunque la app esté cerrada, hace falta la clave VAPID y el backend (Paso de "Notificaciones push" en las instrucciones).
+      </div>
+
+      <div class="flex justify-end">
+        <button onclick="closeNotifyModal()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-200">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: SINCRONIZACIÓN ================= -->
+  <div id="modalSync" class="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 opacity-0 pointer-events-none transition-opacity duration-200">
+    <div class="bg-slate-900 border border-slate-800 w-full max-w-md rounded-2xl shadow-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-bold text-slate-100 flex items-center gap-2"><i data-lucide="wifi" class="w-5 h-5 text-indigo-400"></i> Sincronizar con tu pareja</h3>
+        <button onclick="closeSyncModal()" class="text-slate-400 hover:text-slate-100 p-1 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <p class="text-xs text-slate-400 leading-relaxed">Escriban <b>los dos</b> exactamente el mismo código familiar. Las tareas se actualizan en tiempo real entre ambos teléfonos.</p>
+      <div>
+        <label class="block text-xs font-semibold text-slate-400 mb-1">CÓDIGO FAMILIAR</label>
+        <input type="text" id="inputSyncCode" placeholder="Ej: familia-lopez-2026" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500 tracking-wide">
+      </div>
+      <div id="syncHint" class="bg-indigo-950/50 border border-indigo-900/60 p-3 rounded-xl text-xs text-indigo-300/90">Elijan un código secreto y difícil de adivinar (funciona como contraseña compartida).</div>
+      <div class="flex justify-between items-center gap-2 pt-1">
+        <button onclick="disconnectSync()" class="px-3 py-2 rounded-xl text-xs font-medium text-rose-400 hover:text-rose-300">Desconectar</button>
+        <div class="flex gap-2">
+          <button onclick="closeSyncModal()" class="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-200">Cancelar</button>
+          <button onclick="applySyncCode()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-md transition">Conectar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toastBox" class="fixed top-4 right-4 z-[60] transform translate-y-[-120%] opacity-0 transition-all duration-300 pointer-events-none">
+    <div id="toastContent" class="flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-medium bg-slate-900 text-slate-100 border-slate-700"></div>
+  </div>
+
+  <script>
+  /* =====================================================================
+     ESTADO Y ALMACENAMIENTO
+     ===================================================================== */
+  const STORE_KEY = 'taskcraft_data';
+  const SYNC_KEY  = 'taskcraft_sync_code';
+
+  const CAT_COLORS = {
+    sky:    { dot:'#4A90D9', chip:'bg-[#EAF2FB] text-[#2E6299] border-[#CFE0F4]' },
+    green:  { dot:'#3FA971', chip:'bg-[#EAF6EF] text-[#227A52] border-[#C6E7D5]' },
+    amber:  { dot:'#D9A441', chip:'bg-[#FBF3E2] text-[#8A6412] border-[#EAD8AE]' },
+    rose:   { dot:'#D9534F', chip:'bg-[#FBECEC] text-[#A23A37] border-[#EFCFCF]' },
+    violet: { dot:'#8B7CC8', chip:'bg-[#F1EEFA] text-[#5B4C93] border-[#DAD2F0]' },
+    teal:   { dot:'#3FA9A0', chip:'bg-[#E7F5F3] text-[#1F736C] border-[#C3E6E2]' },
+    clay:   { dot:'#C98A5E', chip:'bg-[#F7EEE6] text-[#8A5A32] border-[#E7D3C1]' },
+    slate:  { dot:'#86817A', chip:'bg-[#F0EDE7] text-[#57534B] border-[#E0DBD1]' }
+  };
+
+  let appState = {
+    tasks: [], history: [], categories: [], schedules: [],
+    settings: { reminderMode: 'due-only', dailyTime: '08:00', devices: {}, notifyEnabled: false },
+    currentTab: 'active', activeFilter: 'all', activeCategory: 'all', historyCategory: 'all',
+    syncCode: localStorage.getItem(SYNC_KEY) || ''
+  };
+
+  let tempModalSubitems = [];
+  let tempSchedSubitems = [];
+  let selectedModalType = 'mercado';
+  let selectedSchedType = 'mercado';
+  let editingTaskId = null;
+  let editingScheduleId = null;
+  let editingCategoryId = null;
+  let selectedCatColor = 'sky';
+  let applyingRemote = false;
+  let deferredInstall = null;
+
+  const uid = (p='id') => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+
+  /* ===== Helpers de fecha ===== */
+  function todayStr() { return toDateStr(new Date()); }
+  function toDateStr(d) {
+    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  }
+  function parseDate(str) { const [y,m,d] = str.split('-').map(Number); return new Date(y, m-1, d); }
+
+  function advanceDue(s) {
+    const d = parseDate(s.nextDue);
+    if (s.unit === 'day') d.setDate(d.getDate() + s.every);
+    else if (s.unit === 'week') d.setDate(d.getDate() + 7 * s.every);
+    else {
+      const day = s.anchorDay || d.getDate();
+      d.setDate(1);
+      d.setMonth(d.getMonth() + s.every);
+      const dim = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+      d.setDate(Math.min(day, dim));
+    }
+    return toDateStr(d);
+  }
+  function recurrenceLabel(s) {
+    if (!s.repeat) return 'Una sola vez';
+    const n = s.every;
+    const u = s.unit === 'day' ? (n===1?'día':'días') : s.unit === 'week' ? (n===1?'semana':'semanas') : (n===1?'mes':'meses');
+    return 'Cada ' + n + ' ' + u;
+  }
+
+  /* =====================================================================
+     ARRANQUE
+     ===================================================================== */
+  window.onload = function () {
+    loadFromLocalStorage();
+    window.onRemoteData  = handleRemoteData;
+    window.onRemoteEmpty = handleRemoteEmpty;
+    window.onSyncStatus  = handleSyncStatus;
+    window.onSyncError   = handleSyncError;
+    window.onNotifyStatus = handleNotifyStatus;
+    window.onNotifyToken  = handleNotifyToken;
+    window.onForegroundPush = handleForegroundPush;
+
+    if (appState.syncCode) {
+      document.getElementById('inputSyncCode').value = appState.syncCode;
+      window.TaskSync && window.TaskSync.connect(appState.syncCode);
+    } else {
+      handleSyncStatus('local');
+    }
+
+    processSchedules();
+    renderAll();
+    refreshIcons();
+    registerServiceWorker();
+
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) processSchedules(); });
+  };
+
+  function renderAll() { renderTasks(); renderSchedules(); renderHistory(); }
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW no registrado:', err));
+    }
+  }
+
+  function payloadOf() {
+    return { tasks: appState.tasks, history: appState.history, categories: appState.categories, schedules: appState.schedules, settings: appState.settings };
+  }
+
+  function saveToLocalStorage() {
+    localStorage.setItem(STORE_KEY, JSON.stringify(payloadOf()));
+    if (!applyingRemote && window.TaskSync) window.TaskSync.push(payloadOf());
+  }
+
+  function defaultCategories() {
+    return [
+      { id: 'cat-hogar', name: 'Hogar', emoji: '🏠', color: 'green' },
+      { id: 'cat-mercado', name: 'Mercado', emoji: '🛒', color: 'sky' },
+      { id: 'cat-personal', name: 'Personal', emoji: '🙂', color: 'violet' },
+      { id: 'cat-finanzas', name: 'Finanzas', emoji: '💰', color: 'amber' }
+    ];
+  }
+
+  function loadFromLocalStorage() {
+    const saved = localStorage.getItem(STORE_KEY);
+    if (saved) {
+      try {
+        const p = JSON.parse(saved);
+        appState.tasks = p.tasks || [];
+        appState.history = p.history || [];
+        appState.categories = p.categories || defaultCategories();
+        appState.schedules = p.schedules || [];
+        appState.settings = Object.assign({ reminderMode:'due-only', dailyTime:'08:00', devices:{}, notifyEnabled:false }, p.settings || {});
+        return;
+      } catch (e) { console.error('Error leyendo datos locales:', e); }
+    }
+    appState.categories = defaultCategories();
+    appState.schedules = [
+      {
+        id: uid('sch'), title: 'Pagar la renta de los teléfonos', description: '', type: 'rapida',
+        categoryId: 'cat-finanzas', priority: 'alta', subitemsTemplate: [], enabled: true, repeat: true,
+        every: 1, unit: 'month', anchorDay: 20, nextDue: nextMonthlyOn(20), lastFired: null, notify: true
+      }
+    ];
+    appState.tasks = [
+      { id: 'demo-1', type: 'mercado', title: 'Lista de supermercado', description: 'Para el almuerzo del domingo', priority: 'media', categoryId: 'cat-mercado',
+        subitems: [
+          { id: 's1', text: 'Tomates frescos', completed: true }, { id: 's2', text: 'Pechuga de pollo', completed: false },
+          { id: 's3', text: 'Aceite de oliva', completed: false }, { id: 's4', text: 'Leche entera', completed: true }
+        ], createdAt: new Date().toISOString() },
+      { id: 'demo-2', type: 'nota', title: 'Remodelación de la sala', description: 'Cosas por hacer con mi esposa', priority: 'alta', categoryId: 'cat-hogar',
+        subitems: [
+          { id: 'n1', text: 'Medir la pared del televisor', completed: true }, { id: 'n2', text: 'Cotizar pintura gris claro', completed: false },
+          { id: 'n3', text: 'Comprar bombillos LED cálidos', completed: false }
+        ], createdAt: new Date().toISOString() }
+    ];
+    appState.history = [
+      { id: 'h-demo', title: 'Cortar la grama', type: 'rapida', categoryId: 'cat-hogar', totalItems: 0, completedItems: 0,
+        createdAt: new Date(Date.now()-15*86400000).toISOString(), completedAt: new Date(Date.now()-15*86400000).toISOString() }
+    ];
+    saveToLocalStorage();
+  }
+
+  function nextMonthlyOn(day) {
+    const now = new Date();
+    let d = new Date(now.getFullYear(), now.getMonth(), day);
+    if (d < new Date(now.getFullYear(), now.getMonth(), now.getDate())) d = new Date(now.getFullYear(), now.getMonth()+1, day);
+    return toDateStr(d);
+  }
+
+  /* =====================================================================
+     SINCRONIZACIÓN (callbacks)
+     ===================================================================== */
+  function handleRemoteData(payload) {
+    applyingRemote = true;
+    appState.tasks = payload.tasks || [];
+    appState.history = payload.history || [];
+    appState.categories = payload.categories || appState.categories || defaultCategories();
+    appState.schedules = payload.schedules || [];
+    if (payload.settings) appState.settings = Object.assign({}, appState.settings, payload.settings);
+    localStorage.setItem(STORE_KEY, JSON.stringify(payloadOf()));
+    renderAll();
+    applyingRemote = false;
+    processSchedules();
+  }
+  function handleRemoteEmpty() { if (window.TaskSync) window.TaskSync.push(payloadOf()); }
+
+  function handleSyncStatus(status) {
+    const badge = document.getElementById('syncStatusBadge');
+    const text = document.getElementById('syncStatusText');
+    const map = {
+      local:        ['bg-slate-500',   'Modo Local'],
+      unconfigured: ['bg-amber-500',   'Sync sin configurar'],
+      connecting:   ['bg-amber-400',   'Conectando...'],
+      online:       ['bg-emerald-500', appState.syncCode ? 'En línea · ' + appState.syncCode : 'En línea'],
+      error:        ['bg-rose-500',    'Error de conexión']
+    };
+    const [color, label] = map[status] || map.local;
+    badge.className = 'inline-block w-2 h-2 rounded-full ' + color;
+    text.innerText = label;
+  }
+  function handleSyncError(code) {
+    const c = String(code || '');
+    if (c.includes('permission')) showToast('Sin permiso para guardar en la nube. Revisa las Reglas de Firestore.', 'error');
+    else showToast('Error de sincronización: ' + c, 'error');
+  }
+
+  /* =====================================================================
+     MOTOR DE TAREAS AUTOMÁTICAS
+     ===================================================================== */
+  function processSchedules() {
+    const today = todayStr();
+    const created = [];
+    (appState.schedules || []).forEach(s => {
+      if (!s.enabled || !s.nextDue) return;
+      let guard = 0;
+      while (s.nextDue && s.nextDue <= today && guard < 60) {
+        guard++;
+        const detId = 'sch-' + s.id + '-' + s.nextDue.replace(/-/g, '');
+        const exists = appState.tasks.some(t => t.id === detId) || appState.history.some(h => h.id === detId);
+        if (!exists) {
+          appState.tasks.unshift({
+            id: detId, type: s.type, title: s.title, description: s.description || '',
+            priority: s.priority || 'baja', categoryId: s.categoryId || null,
+            subitems: (s.subitemsTemplate || []).map(t => ({ id: uid('sub'), text: t.text, completed: false })),
+            dueDate: s.nextDue, scheduleId: s.id, createdAt: new Date().toISOString()
+          });
+          created.push(s.title);
+        }
+        if (s.repeat) s.nextDue = advanceDue(s);
+        else { s.enabled = false; s.nextDue = null; break; }
+      }
+    });
+    if (created.length) {
+      saveToLocalStorage();
+      renderTasks(); renderSchedules();
+      const msg = created.length === 1 ? '📌 Nueva tarea: ' + created[0] : '📌 ' + created.length + ' tareas automáticas creadas';
+      showToast(msg, 'success');
+      showLocalNotification('TaskCraft · Tarea programada', created.length === 1 ? created[0] : created.length + ' tareas nuevas para hoy');
+    }
+  }
+
+  function showLocalNotification(title, body) {
+    try {
+      if (('Notification' in window) && Notification.permission === 'granted' && navigator.serviceWorker) {
+        navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' })).catch(()=>{});
+      }
+    } catch (e) {}
+  }
+
+  /* =====================================================================
+     NAVEGACIÓN
+     ===================================================================== */
+  function switchTab(tab) {
+    appState.currentTab = tab;
+    const on  = 'tab-btn flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition bg-indigo-600 text-white shadow-sm';
+    const off = 'tab-btn flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition text-slate-400 hover:text-slate-200';
+    document.getElementById('tabActiveBtn').className  = tab === 'active'  ? on : off;
+    document.getElementById('tabAutoBtn').className    = tab === 'auto'    ? on : off;
+    document.getElementById('tabHistoryBtn').className = tab === 'history' ? on : off;
+    document.getElementById('viewActive').classList.toggle('hidden', tab !== 'active');
+    document.getElementById('viewAuto').classList.toggle('hidden', tab !== 'auto');
+    document.getElementById('viewHistory').classList.toggle('hidden', tab !== 'history');
+    if (tab === 'auto') renderSchedules();
+    if (tab === 'history') renderHistory();
+    refreshIcons();
+  }
+
+  /* =====================================================================
+     CATEGORÍAS
+     ===================================================================== */
+  function getCategory(id) { return (appState.categories || []).find(c => c.id === id) || null; }
+  function chipCls(active) {
+    return 'shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 ' +
+      (active ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/40' : 'bg-slate-900 text-slate-500 border border-slate-800 hover:border-slate-700');
+  }
+  function categoryChipsHtml(selectedId, fnName) {
+    let html = `<button onclick="${fnName}('all')" class="${chipCls(selectedId==='all')}">Todas</button>`;
+    (appState.categories || []).forEach(c => {
+      const col = (CAT_COLORS[c.color] || CAT_COLORS.slate).dot;
+      html += `<button onclick="${fnName}('${c.id}')" class="${chipCls(selectedId===c.id)}"><span class="w-2 h-2 rounded-full inline-block" style="background:${col}"></span>${c.emoji||''} ${escapeHtml(c.name)}</button>`;
+    });
+    return html;
+  }
+  function categoryTagHtml(id) {
+    const c = getCategory(id); if (!c) return '';
+    const col = CAT_COLORS[c.color] || CAT_COLORS.slate;
+    return `<span class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${col.chip}">${c.emoji||''} ${escapeHtml(c.name)}</span>`;
+  }
+  function setActiveCategory(id) { appState.activeCategory = id; renderTasks(); }
+  function setHistoryCategory(id) { appState.historyCategory = id; renderHistory(); }
+
+  function fillCategorySelect(selectId, currentId) {
+    const sel = document.getElementById(selectId);
+    let html = '<option value="">— Sin categoría —</option>';
+    (appState.categories || []).forEach(c => {
+      html += `<option value="${c.id}" ${c.id===currentId?'selected':''}>${c.emoji||''} ${escapeHtml(c.name)}</option>`;
+    });
+    sel.innerHTML = html;
+  }
+
+  function openCategoriesModal() {
+    editingCategoryId = null;
+    document.getElementById('catFormLabel').innerText = 'NUEVA CATEGORÍA';
+    document.getElementById('catNameInput').value = '';
+    document.getElementById('catEmojiInput').value = '';
+    selectedCatColor = 'sky';
+    renderColorSwatches();
+    renderCategoriesList();
+    document.getElementById('catSaveBtn').innerHTML = '<i data-lucide="plus" class="w-4 h-4"></i> Agregar categoría';
+    showModal('modalCategories'); refreshIcons();
+  }
+  function closeCategoriesModal() { hideModal('modalCategories'); }
+
+  function renderColorSwatches() {
+    const wrap = document.getElementById('catColorSwatches');
+    wrap.innerHTML = Object.keys(CAT_COLORS).map(k => {
+      const sel = k === selectedCatColor;
+      return `<button type="button" onclick="selectCatColor('${k}')" class="w-7 h-7 rounded-full border-2 transition ${sel?'border-slate-400 scale-110':'border-transparent'}" style="background:${CAT_COLORS[k].dot}"></button>`;
+    }).join('');
+  }
+  function selectCatColor(k) { selectedCatColor = k; renderColorSwatches(); }
+
+  function renderCategoriesList() {
+    const wrap = document.getElementById('categoriesList');
+    if (!appState.categories.length) { wrap.innerHTML = '<div class="text-xs text-slate-500 py-2">Aún no hay categorías.</div>'; return; }
+    wrap.innerHTML = appState.categories.map(c => {
+      const col = CAT_COLORS[c.color] || CAT_COLORS.slate;
+      return `<div class="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-lg px-3 py-2">
+        <span class="flex items-center gap-2 text-sm text-slate-200"><span class="w-2.5 h-2.5 rounded-full" style="background:${col.dot}"></span>${c.emoji||''} ${escapeHtml(c.name)}</span>
+        <span class="flex items-center gap-1">
+          <button onclick="editCategory('${c.id}')" class="text-slate-400 hover:text-indigo-400 p-1 rounded hover:bg-slate-800"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i></button>
+          <button onclick="deleteCategory('${c.id}')" class="text-slate-400 hover:text-rose-400 p-1 rounded hover:bg-slate-800"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>
+        </span></div>`;
+    }).join('');
+    refreshIcons();
+  }
+  function editCategory(id) {
+    const c = getCategory(id); if (!c) return;
+    editingCategoryId = id;
+    document.getElementById('catFormLabel').innerText = 'EDITAR CATEGORÍA';
+    document.getElementById('catNameInput').value = c.name;
+    document.getElementById('catEmojiInput').value = c.emoji || '';
+    selectedCatColor = c.color || 'sky';
+    renderColorSwatches();
+    document.getElementById('catSaveBtn').innerHTML = '<i data-lucide="check" class="w-4 h-4"></i> Guardar cambios';
+    refreshIcons();
+  }
+  function saveCategory() {
+    const name = document.getElementById('catNameInput').value.trim();
+    const emoji = document.getElementById('catEmojiInput').value.trim();
+    if (!name) { showToast('Escribe un nombre para la categoría', 'error'); return; }
+    if (editingCategoryId) {
+      const c = getCategory(editingCategoryId);
+      if (c) Object.assign(c, { name, emoji, color: selectedCatColor });
+    } else {
+      appState.categories.push({ id: uid('cat'), name, emoji, color: selectedCatColor });
+    }
+    editingCategoryId = null;
+    saveToLocalStorage();
+    document.getElementById('catFormLabel').innerText = 'NUEVA CATEGORÍA';
+    document.getElementById('catNameInput').value = '';
+    document.getElementById('catEmojiInput').value = '';
+    document.getElementById('catSaveBtn').innerHTML = '<i data-lucide="plus" class="w-4 h-4"></i> Agregar categoría';
+    renderCategoriesList(); renderTasks(); renderHistory(); refreshIcons();
+    showToast('Categoría guardada', 'success');
+  }
+  function deleteCategory(id) {
+    if (!confirm('¿Eliminar esta categoría? Las tareas que la usen quedarán "Sin categoría".')) return;
+    appState.categories = appState.categories.filter(c => c.id !== id);
+    appState.tasks.forEach(t => { if (t.categoryId === id) t.categoryId = null; });
+    appState.schedules.forEach(s => { if (s.categoryId === id) s.categoryId = null; });
+    if (appState.activeCategory === id) appState.activeCategory = 'all';
+    if (appState.historyCategory === id) appState.historyCategory = 'all';
+    saveToLocalStorage();
+    renderColorSwatches(); renderCategoriesList(); renderAll();
+    showToast('Categoría eliminada', 'info');
+  }
+
+  /* =====================================================================
+     RENDER: PENDIENTES
+     ===================================================================== */
+  const TYPE_BADGE = {
+    mercado: '<span class="text-xs font-medium text-emerald-400 bg-emerald-950/60 border border-emerald-800/50 px-2 py-0.5 rounded-md">🛒 Mercado</span>',
+    nota:    '<span class="text-xs font-medium text-indigo-400 bg-indigo-950/60 border border-indigo-800/50 px-2 py-0.5 rounded-md">📝 Nota</span>',
+    rapida:  '<span class="text-xs font-medium text-amber-400 bg-amber-950/60 border border-amber-800/50 px-2 py-0.5 rounded-md">⚡ Rápida</span>'
+  };
+
+  function renderTasks() {
+    const container = document.getElementById('taskList');
+    const emptyState = document.getElementById('emptyActiveState');
+    const searchVal = (document.getElementById('searchInput').value || '').toLowerCase();
+    document.getElementById('catFilterActive').innerHTML = categoryChipsHtml(appState.activeCategory, 'setActiveCategory');
+
+    const filtered = appState.tasks.filter(t => {
+      const matchesCat = appState.activeCategory === 'all' || t.categoryId === appState.activeCategory;
+      const matchesSearch = t.title.toLowerCase().includes(searchVal) ||
+        (t.description && t.description.toLowerCase().includes(searchVal)) ||
+        (t.subitems && t.subitems.some(s => s.text.toLowerCase().includes(searchVal)));
+      return matchesCat && matchesSearch;
+    });
+
+    document.getElementById('activeCountBadge').innerText = appState.tasks.length;
+    document.getElementById('autoCountBadge').innerText = (appState.schedules || []).filter(s => s.enabled).length;
+    document.getElementById('historyCountBadge').innerText = appState.history.length;
+
+    if (filtered.length === 0) { container.innerHTML = ''; emptyState.classList.remove('hidden'); refreshIcons(); return; }
+    emptyState.classList.add('hidden');
+
+    container.innerHTML = filtered.map(task => {
+      const subs = task.subitems || [];
+      const total = subs.length, done = subs.filter(s => s.completed).length;
+      const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+      const hasList = task.type === 'mercado' || task.type === 'nota';
+      const priorityTag = task.priority === 'alta'
+        ? '<span class="text-[10px] font-bold text-rose-400 bg-rose-950/80 px-1.5 py-0.5 rounded border border-rose-800/50">ALTA</span>'
+        : (task.priority === 'media' ? '<span class="text-[10px] font-bold text-amber-400 bg-amber-950/80 px-1.5 py-0.5 rounded border border-amber-800/50">MEDIA</span>' : '');
+      const autoTag = task.scheduleId ? '<span class="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-300 bg-indigo-950/60 border border-indigo-800/60 px-1.5 py-0.5 rounded"><i data-lucide="repeat" class="w-2.5 h-2.5"></i>Auto</span>' : '';
+
+      return `
+      <div class="animate-pop bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-card hover:border-indigo-800 transition">
+        <div>
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <div class="flex items-center gap-1.5 flex-wrap">${TYPE_BADGE[task.type]||''}${categoryTagHtml(task.categoryId)}${priorityTag}${autoTag}</div>
+            <div class="flex items-center gap-1">
+              <button onclick="editTask('${task.id}')" class="text-slate-400 hover:text-indigo-400 p-1.5 rounded-lg hover:bg-slate-800 transition" title="Editar"><i data-lucide="edit-3" class="w-4 h-4"></i></button>
+              <button onclick="deleteTask('${task.id}')" class="text-slate-400 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition" title="Eliminar"><i data-lucide="trash" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+          <h3 class="font-bold text-slate-100 text-base mb-1">${escapeHtml(task.title)}</h3>
+          ${task.description ? `<p class="text-xs text-slate-400 mb-2 leading-relaxed whitespace-pre-line">${escapeHtml(task.description)}</p>` : ''}
+          ${hasList ? `
+            <div class="mt-3 pt-3 border-t border-slate-800/80">
+              <div class="flex items-center justify-between text-xs text-slate-400 mb-1"><span>Progreso (${done}/${total})</span><span class="font-semibold text-indigo-400">${percent}%</span></div>
+              <div class="w-full bg-slate-800 rounded-full h-1.5 mb-2 overflow-hidden"><div class="bg-indigo-500 h-1.5 rounded-full transition-all duration-300" style="width:${percent}%"></div></div>
+              <div class="space-y-1 max-h-52 overflow-y-auto pr-1">
+                ${subs.map(sub => `
+                  <div class="group flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-slate-950 transition text-xs">
+                    <input type="checkbox" ${sub.completed?'checked':''} onchange="toggleSubitem('${task.id}','${sub.id}')" class="shrink-0">
+                    <span class="${sub.completed?'line-through text-slate-500':'text-slate-200'} flex-1">${escapeHtml(sub.text)}</span>
+                    <button onclick="removeSubitem('${task.id}','${sub.id}')" class="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 transition"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+                  </div>`).join('')}
+              </div>
+              <div class="flex gap-2 mt-2"><input type="text" onkeydown="if(event.key==='Enter'){quickAddItem('${task.id}', this)}" placeholder="Añadir elemento..." class="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-indigo-500 transition"></div>
+            </div>` : ''}
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-800/60 flex items-center justify-between gap-2">
+          <span class="text-[11px] text-slate-500">${task.dueDate ? '📅 ' + formatFullDate(task.dueDate) : formatDate(task.createdAt)}</span>
+          <button onclick="completeTaskEntirely('${task.id}')" class="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-950/70 border border-emerald-800/50 px-3 py-1.5 rounded-xl transition"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> ${task.type==='rapida'?'Marcar hecha':'Completar'}</button>
+        </div>
+      </div>`;
+    }).join('');
+    refreshIcons();
+  }
+
+  /* =====================================================================
+     RENDER: AUTOMÁTICAS
+     ===================================================================== */
+  function renderSchedules() {
+    const container = document.getElementById('scheduleList');
+    const empty = document.getElementById('emptyAutoState');
+    const list = appState.schedules || [];
+    document.getElementById('autoCountBadge').innerText = list.filter(s => s.enabled).length;
+    if (!list.length) { container.innerHTML = ''; empty.classList.remove('hidden'); refreshIcons(); return; }
+    empty.classList.add('hidden');
+
+    container.innerHTML = list.map(s => {
+      const nextTxt = s.nextDue ? formatFullDate(s.nextDue) : '—';
+      return `
+      <div class="animate-pop bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-card ${s.enabled?'':'opacity-60'} transition">
+        <div>
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <div class="flex items-center gap-1.5 flex-wrap">${TYPE_BADGE[s.type]||''}${categoryTagHtml(s.categoryId)}</div>
+            <label class="relative inline-flex items-center cursor-pointer" title="Activar/desactivar">
+              <input type="checkbox" ${s.enabled?'checked':''} onchange="toggleScheduleEnabled('${s.id}')" class="sr-only peer">
+              <div class="w-9 h-5 bg-slate-800 peer-checked:bg-indigo-500 rounded-full transition"></div>
+              <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition peer-checked:translate-x-4"></div>
+            </label>
+          </div>
+          <h3 class="font-bold text-slate-100 text-base mb-1">${escapeHtml(s.title)}</h3>
+          <div class="flex items-center gap-2 text-xs text-slate-400 flex-wrap">
+            <span class="inline-flex items-center gap-1"><i data-lucide="repeat" class="w-3.5 h-3.5"></i> ${recurrenceLabel(s)}</span>
+            <span class="text-slate-600">·</span>
+            <span class="inline-flex items-center gap-1 text-indigo-400 font-medium"><i data-lucide="calendar" class="w-3.5 h-3.5"></i> Próxima: ${nextTxt}</span>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-800/60 flex items-center justify-between">
+          <span class="text-[11px] ${s.enabled?'text-emerald-400':'text-slate-500'}">${s.enabled?'Activa':'Desactivada'}</span>
+          <div class="flex items-center gap-1">
+            <button onclick="editSchedule('${s.id}')" class="text-slate-400 hover:text-indigo-400 p-1.5 rounded-lg hover:bg-slate-800 transition"><i data-lucide="edit-3" class="w-4 h-4"></i></button>
+            <button onclick="deleteSchedule('${s.id}')" class="text-slate-400 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition"><i data-lucide="trash" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+    refreshIcons();
+  }
+
+  function toggleScheduleEnabled(id) {
+    const s = appState.schedules.find(x => x.id === id); if (!s) return;
+    s.enabled = !s.enabled;
+    if (s.enabled && (!s.nextDue)) s.nextDue = s.unit === 'month' ? nextMonthlyOn(s.anchorDay || 1) : todayStr();
+    saveToLocalStorage(); renderSchedules();
+    if (s.enabled) processSchedules();
+  }
+  function deleteSchedule(id) {
+    if (!confirm('¿Eliminar esta tarea automática? (Las tareas ya creadas no se borran.)')) return;
+    appState.schedules = appState.schedules.filter(s => s.id !== id);
+    saveToLocalStorage(); renderSchedules();
+    showToast('Tarea automática eliminada', 'info');
+  }
+
+  /* =====================================================================
+     RENDER: HISTORIAL
+     ===================================================================== */
+  function renderHistory() {
+    const container = document.getElementById('historyList');
+    const empty = document.getElementById('emptyHistoryState');
+    document.getElementById('catFilterHistory').innerHTML = categoryChipsHtml(appState.historyCategory, 'setHistoryCategory');
+
+    const items = appState.history.filter(h => appState.historyCategory === 'all' || h.categoryId === appState.historyCategory);
+    if (!items.length) { container.innerHTML = ''; empty.classList.remove('hidden'); refreshIcons(); return; }
+    empty.classList.add('hidden');
+
+    const groups = {};
+    items.forEach(it => { const l = dayLabel(it.completedAt); (groups[l] = groups[l] || []).push(it); });
+
+    container.innerHTML = Object.entries(groups).map(([label, arr]) => `
+      <div>
+        <div class="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2 px-1">${label}</div>
+        <div class="space-y-2">
+          ${arr.map(item => `
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-center justify-between gap-3 shadow-sm hover:border-slate-700 transition">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-emerald-950/70 border border-emerald-800/50 text-emerald-400 flex items-center justify-center shrink-0"><i data-lucide="check" class="w-4 h-4"></i></div>
+                <div class="min-w-0">
+                  <h4 class="text-xs sm:text-sm font-semibold text-slate-200 truncate">${escapeHtml(item.title)}</h4>
+                  <p class="text-[11px] text-slate-400 flex items-center gap-2 flex-wrap mt-0.5">
+                    ${categoryTagHtml(item.categoryId)}
+                    <span>${formatDateDetailed(item.completedAt)}</span>
+                    <span class="text-slate-500">· ${relativeDays(item.completedAt)}</span>
+                  </p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="restoreFromHistory('${item.id}')" class="text-xs text-slate-400 hover:text-indigo-300 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 hover:bg-slate-800 transition flex items-center gap-1"><i data-lucide="rotate-ccw" class="w-3 h-3"></i> Restaurar</button>
+                <button onclick="deleteHistoryItem('${item.id}')" class="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>`).join('');
+    refreshIcons();
+  }
+
+  /* =====================================================================
+     ACCIONES SOBRE TAREAS
+     ===================================================================== */
+  function toggleSubitem(taskId, subId) {
+    const t = appState.tasks.find(t => t.id === taskId); if (!t) return;
+    const s = t.subitems.find(s => s.id === subId); if (!s) return;
+    s.completed = !s.completed; saveToLocalStorage(); renderTasks();
+  }
+  function removeSubitem(taskId, subId) {
+    const t = appState.tasks.find(t => t.id === taskId); if (!t) return;
+    t.subitems = t.subitems.filter(s => s.id !== subId); saveToLocalStorage(); renderTasks();
+  }
+  function quickAddItem(taskId, el) {
+    const val = el.value.trim(); if (!val) return;
+    const t = appState.tasks.find(t => t.id === taskId); if (!t) return;
+    t.subitems = t.subitems || []; t.subitems.push({ id: uid('sub'), text: val, completed: false });
+    el.value = ''; saveToLocalStorage(); renderTasks();
+  }
+  function completeTaskEntirely(taskId) {
+    const i = appState.tasks.findIndex(t => t.id === taskId); if (i === -1) return;
+    const task = appState.tasks[i];
+    const total = (task.subitems || []).length;
+    appState.history.unshift({
+      id: uid('hist'), title: task.title, type: task.type, categoryId: task.categoryId || null,
+      totalItems: total, completedItems: total, createdAt: task.createdAt, completedAt: new Date().toISOString()
+    });
+    appState.tasks.splice(i, 1);
+    saveToLocalStorage(); renderTasks(); renderHistory();
+    showToast('Tarea completada y guardada en el historial', 'success');
+  }
+  function deleteTask(taskId) {
+    if (!confirm('¿Eliminar esta tarea? No se guardará en el historial.')) return;
+    appState.tasks = appState.tasks.filter(t => t.id !== taskId);
+    saveToLocalStorage(); renderTasks(); showToast('Tarea eliminada', 'info');
+  }
+  function restoreFromHistory(historyId) {
+    const item = appState.history.find(h => h.id === historyId); if (!item) return;
+    appState.tasks.unshift({ id: uid('task'), type: item.type || 'rapida', title: item.title, description: 'Restaurada desde el historial', priority: 'media', categoryId: item.categoryId || null, subitems: [], createdAt: new Date().toISOString() });
+    appState.history = appState.history.filter(h => h.id !== historyId);
+    saveToLocalStorage(); renderTasks(); renderHistory(); showToast('Tarea restaurada a pendientes', 'success');
+  }
+  function deleteHistoryItem(historyId) {
+    appState.history = appState.history.filter(h => h.id !== historyId);
+    saveToLocalStorage(); renderHistory();
+  }
+  function clearHistory() {
+    if (!appState.history.length) return;
+    if (!confirm('¿Vaciar todo el historial?')) return;
+    appState.history = []; saveToLocalStorage(); renderHistory(); showToast('Historial vaciado', 'info');
+  }
+
+  /* =====================================================================
+     MODAL CREAR / EDITAR TAREA
+     ===================================================================== */
+  function openCreateModal() {
+    editingTaskId = null; tempModalSubitems = [];
+    document.getElementById('modalTitle').innerHTML = '<i data-lucide="pen-tool" class="w-5 h-5 text-indigo-400"></i> Nueva tarea';
+    document.getElementById('inputTitle').value = '';
+    document.getElementById('inputDescription').value = '';
+    document.getElementById('selectPriority').value = 'baja';
+    document.getElementById('inputSubitemText').value = '';
+    fillCategorySelect('inputCategory', appState.activeCategory !== 'all' ? appState.activeCategory : '');
+    selectTypeInModal('mercado'); renderModalSubitemsList();
+    showModal('modalTask'); refreshIcons();
+    setTimeout(() => document.getElementById('inputTitle').focus(), 100);
+  }
+  function editTask(taskId) {
+    const task = appState.tasks.find(t => t.id === taskId); if (!task) return;
+    editingTaskId = task.id; tempModalSubitems = (task.subitems || []).map(s => ({ ...s }));
+    document.getElementById('modalTitle').innerHTML = '<i data-lucide="edit-3" class="w-5 h-5 text-indigo-400"></i> Editar tarea';
+    document.getElementById('inputTitle').value = task.title;
+    document.getElementById('inputDescription').value = task.description || '';
+    document.getElementById('selectPriority').value = task.priority || 'baja';
+    fillCategorySelect('inputCategory', task.categoryId || '');
+    selectTypeInModal(task.type || 'mercado'); renderModalSubitemsList();
+    showModal('modalTask'); refreshIcons();
+  }
+  function closeCreateModal() { hideModal('modalTask'); }
+  function selectTypeInModal(type) {
+    selectedModalType = type;
+    ['Mercado','Nota','Rapida'].forEach(t => document.getElementById('typeBtn'+t).classList.remove('border-indigo-500','bg-indigo-950/40'));
+    const map = { mercado:'Mercado', nota:'Nota', rapida:'Rapida' };
+    document.getElementById('typeBtn'+map[type]).classList.add('border-indigo-500','bg-indigo-950/40');
+    const fs = document.getElementById('fieldSubitems'), lbl = document.getElementById('subitemsLabel'), inp = document.getElementById('inputSubitemText');
+    if (type === 'mercado') { fs.classList.remove('hidden'); lbl.innerText = 'PRODUCTOS A COMPRAR'; inp.placeholder = 'Ej: Leche 2L, Pan...'; }
+    else if (type === 'nota') { fs.classList.remove('hidden'); lbl.innerText = 'SUBTAREAS / CHECKLIST'; inp.placeholder = 'Ej: Medir la pared...'; }
+    else fs.classList.add('hidden');
+  }
+  function addSubitemFromInput() {
+    const input = document.getElementById('inputSubitemText'); const v = input.value.trim(); if (!v) return;
+    tempModalSubitems.push({ id: uid('sub'), text: v, completed: false }); input.value = ''; renderModalSubitemsList(); input.focus();
+  }
+  function removeModalSubitem(id) { tempModalSubitems = tempModalSubitems.filter(s => s.id !== id); renderModalSubitemsList(); }
+  function renderModalSubitemsList() {
+    document.getElementById('modalSubitemsList').innerHTML = tempModalSubitems.map(s => `
+      <div class="flex items-center justify-between bg-slate-950 border border-slate-800 px-3 py-1.5 rounded-lg text-xs"><span class="text-slate-200">${escapeHtml(s.text)}</span><button type="button" onclick="removeModalSubitem('${s.id}')" class="text-rose-400 hover:text-rose-300"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div>`).join('');
+    refreshIcons();
+  }
+  function saveTaskFromModal() {
+    const title = document.getElementById('inputTitle').value.trim();
+    const description = document.getElementById('inputDescription').value.trim();
+    const priority = document.getElementById('selectPriority').value;
+    const categoryId = document.getElementById('inputCategory').value || null;
+    if (!title) { showToast('Escribe un título', 'error'); return; }
+    const subitems = selectedModalType === 'rapida' ? [] : tempModalSubitems;
+    if (editingTaskId) {
+      const t = appState.tasks.find(t => t.id === editingTaskId);
+      if (t) Object.assign(t, { title, description, priority, categoryId, type: selectedModalType, subitems });
+    } else {
+      appState.tasks.unshift({ id: uid('task'), type: selectedModalType, title, description, priority, categoryId, subitems, createdAt: new Date().toISOString() });
+    }
+    saveToLocalStorage(); renderTasks(); closeCreateModal();
+    showToast(editingTaskId ? 'Tarea actualizada' : 'Tarea creada', 'success');
+  }
+
+  /* =====================================================================
+     MODAL TAREA AUTOMÁTICA
+     ===================================================================== */
+  function openScheduleModal() {
+    editingScheduleId = null; tempSchedSubitems = [];
+    document.getElementById('scheduleModalTitle').innerHTML = '<i data-lucide="repeat" class="w-5 h-5 text-indigo-400"></i> Nueva tarea automática';
+    document.getElementById('schedTitle').value = '';
+    document.getElementById('schedPriority').value = 'media';
+    document.getElementById('schedDate').value = todayStr();
+    document.getElementById('schedRepeat').checked = true;
+    document.getElementById('schedEvery').value = 1;
+    document.getElementById('schedUnit').value = 'month';
+    document.getElementById('schedNotify').checked = true;
+    document.getElementById('schedSubInput').value = '';
+    fillCategorySelect('schedCategory', appState.activeCategory !== 'all' ? appState.activeCategory : '');
+    selectScheduleType('rapida'); renderSchedSubList(); toggleRepeatUI();
+    showModal('modalSchedule'); refreshIcons();
+  }
+  function editSchedule(id) {
+    const s = appState.schedules.find(x => x.id === id); if (!s) return;
+    editingScheduleId = id; tempSchedSubitems = (s.subitemsTemplate || []).map(x => ({ ...x, id: x.id || uid('t') }));
+    document.getElementById('scheduleModalTitle').innerHTML = '<i data-lucide="edit-3" class="w-5 h-5 text-indigo-400"></i> Editar tarea automática';
+    document.getElementById('schedTitle').value = s.title;
+    document.getElementById('schedPriority').value = s.priority || 'media';
+    document.getElementById('schedDate').value = s.nextDue || todayStr();
+    document.getElementById('schedRepeat').checked = !!s.repeat;
+    document.getElementById('schedEvery').value = s.every || 1;
+    document.getElementById('schedUnit').value = s.unit || 'month';
+    document.getElementById('schedNotify').checked = s.notify !== false;
+    document.getElementById('schedSubInput').value = '';
+    fillCategorySelect('schedCategory', s.categoryId || '');
+    selectScheduleType(s.type || 'rapida'); renderSchedSubList(); toggleRepeatUI();
+    showModal('modalSchedule'); refreshIcons();
+  }
+  function closeScheduleModal() { hideModal('modalSchedule'); }
+  function selectScheduleType(type) {
+    selectedSchedType = type;
+    ['Mercado','Nota','Rapida'].forEach(t => document.getElementById('schedTypeBtn'+t).classList.remove('border-indigo-500','bg-indigo-950/40'));
+    const map = { mercado:'Mercado', nota:'Nota', rapida:'Rapida' };
+    document.getElementById('schedTypeBtn'+map[type]).classList.add('border-indigo-500','bg-indigo-950/40');
+    document.getElementById('schedFieldSubitems').classList.toggle('hidden', type === 'rapida');
+  }
+  function addSchedSubitem() {
+    const input = document.getElementById('schedSubInput'); const v = input.value.trim(); if (!v) return;
+    tempSchedSubitems.push({ id: uid('t'), text: v }); input.value = ''; renderSchedSubList(); input.focus();
+  }
+  function removeSchedSubitem(id) { tempSchedSubitems = tempSchedSubitems.filter(s => s.id !== id); renderSchedSubList(); }
+  function renderSchedSubList() {
+    document.getElementById('schedSubList').innerHTML = tempSchedSubitems.map(s => `
+      <div class="flex items-center justify-between bg-slate-950 border border-slate-800 px-3 py-1.5 rounded-lg text-xs"><span class="text-slate-200">${escapeHtml(s.text)}</span><button type="button" onclick="removeSchedSubitem('${s.id}')" class="text-rose-400 hover:text-rose-300"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div>`).join('');
+    refreshIcons();
+  }
+  function toggleRepeatUI() {
+    document.getElementById('schedRepeatRow').classList.toggle('hidden', !document.getElementById('schedRepeat').checked);
+  }
+  function saveSchedule() {
+    const title = document.getElementById('schedTitle').value.trim();
+    if (!title) { showToast('Escribe un título', 'error'); return; }
+    const dateStr = document.getElementById('schedDate').value || todayStr();
+    const repeat = document.getElementById('schedRepeat').checked;
+    const every = Math.max(1, parseInt(document.getElementById('schedEvery').value, 10) || 1);
+    const unit = document.getElementById('schedUnit').value;
+    const anchorDay = parseDate(dateStr).getDate();
+    const data = {
+      title,
+      description: '',
+      type: selectedSchedType,
+      categoryId: document.getElementById('schedCategory').value || null,
+      priority: document.getElementById('schedPriority').value,
+      subitemsTemplate: selectedSchedType === 'rapida' ? [] : tempSchedSubitems.map(s => ({ text: s.text })),
+      enabled: true, repeat, every, unit, anchorDay,
+      nextDue: dateStr,
+      notify: document.getElementById('schedNotify').checked
+    };
+    if (editingScheduleId) {
+      const s = appState.schedules.find(x => x.id === editingScheduleId);
+      if (s) Object.assign(s, data);
+    } else {
+      appState.schedules.unshift(Object.assign({ id: uid('sch'), lastFired: null }, data));
+    }
+    saveToLocalStorage(); closeScheduleModal(); processSchedules(); renderSchedules();
+    showToast(editingScheduleId ? 'Automática actualizada' : 'Tarea automática creada', 'success');
+  }
+
+  /* =====================================================================
+     NOTIFICACIONES (UI)
+     ===================================================================== */
+  function openNotifyModal() {
+    document.getElementById('reminderMode').value = appState.settings.reminderMode || 'due-only';
+    document.getElementById('dailyTime').value = appState.settings.dailyTime || '08:00';
+    onReminderModeChange(); updateNotifyUI(); showModal('modalNotify'); refreshIcons();
+  }
+  function closeNotifyModal() { hideModal('modalNotify'); }
+  function onReminderModeChange() {
+    document.getElementById('dailyTimeRow').classList.toggle('hidden', document.getElementById('reminderMode').value !== 'daily');
+    saveNotifySettings();
+  }
+  function saveNotifySettings() {
+    appState.settings.reminderMode = document.getElementById('reminderMode').value;
+    appState.settings.dailyTime = document.getElementById('dailyTime').value;
+    saveToLocalStorage();
+  }
+  function enableNotifications() {
+    if (window.TaskNotify) window.TaskNotify.enable();
+    else showToast('Notificaciones no disponibles', 'error');
+  }
+  function handleNotifyToken(token) {
+    appState.settings.devices = appState.settings.devices || {};
+    appState.settings.devices[token] = { enabled: true, platform: 'web', addedAt: new Date().toISOString() };
+    appState.settings.notifyEnabled = true;
+    saveToLocalStorage(); updateNotifyUI();
+    showToast('Notificaciones activadas', 'success');
+  }
+  function handleNotifyStatus(status) {
+    const msgs = {
+      unconfigured: 'Falta configurar Firebase',
+      unsupported: 'Tu navegador no soporta notificaciones',
+      'no-vapid': 'Falta la clave VAPID (ver instrucciones)',
+      denied: 'Permiso denegado en el navegador',
+      error: 'No se pudo activar. Revisa la consola.'
+    };
+    if (msgs[status]) showToast(msgs[status], status === 'denied' || status === 'error' ? 'error' : 'info');
+    updateNotifyUI();
+  }
+  function handleForegroundPush(payload) {
+    const d = (payload && (payload.data || payload.notification)) || {};
+    showToast('🔔 ' + (d.title || 'TaskCraft') + (d.body ? ': ' + d.body : ''), 'success');
+    processSchedules();
+  }
+  function updateNotifyUI() {
+    const dot = document.getElementById('notifyDot');
+    const text = document.getElementById('notifyStatusText');
+    const btn = document.getElementById('btnEnableNotify');
+    const granted = ('Notification' in window) && Notification.permission === 'granted' && appState.settings.notifyEnabled;
+    if (granted) {
+      dot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-500';
+      text.innerText = 'Activadas en este dispositivo';
+      btn.innerText = 'Reintentar'; btn.classList.add('hidden');
+    } else {
+      dot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-slate-500';
+      text.innerText = 'Desactivadas';
+      btn.classList.remove('hidden'); btn.innerText = 'Activar';
+    }
+  }
+
+  /* =====================================================================
+     SINCRONIZACIÓN (UI)
+     ===================================================================== */
+  function openSyncModal() {
+    if (window.TaskSync && !window.TaskSync.configured)
+      document.getElementById('syncHint').innerHTML = '<b class="text-amber-300">Falta configurar Firebase.</b> Sigue el Paso de sincronización de las instrucciones.';
+    showModal('modalSync');
+  }
+  function closeSyncModal() { hideModal('modalSync'); }
+  function applySyncCode() {
+    const code = document.getElementById('inputSyncCode').value.trim();
+    if (!code) { showToast('Escribe un código', 'error'); return; }
+    appState.syncCode = code; localStorage.setItem(SYNC_KEY, code);
+    window.TaskSync && window.TaskSync.connect(code); closeSyncModal();
+    showToast('Conectando con el código: ' + code, 'success');
+  }
+  function disconnectSync() {
+    appState.syncCode = ''; localStorage.removeItem(SYNC_KEY);
+    document.getElementById('inputSyncCode').value = ''; handleSyncStatus('local'); closeSyncModal();
+    showToast('Sincronización desconectada', 'info');
+  }
+
+  /* =====================================================================
+     INSTALACIÓN PWA
+     ===================================================================== */
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); deferredInstall = e;
+    const btn = document.getElementById('installBtn'); btn.classList.remove('hidden'); btn.classList.add('flex');
+  });
+  window.addEventListener('appinstalled', () => { document.getElementById('installBtn').classList.add('hidden'); showToast('¡App instalada!', 'success'); });
+  function triggerInstall() {
+    if (!deferredInstall) { showToast('Usa el menú del navegador → "Instalar app"', 'info'); return; }
+    deferredInstall.prompt(); deferredInstall.userChoice.finally(() => { deferredInstall = null; });
+  }
+
+  /* =====================================================================
+     UTILIDADES
+     ===================================================================== */
+  function showModal(id) { document.getElementById(id).classList.remove('opacity-0','pointer-events-none'); }
+  function hideModal(id) { document.getElementById(id).classList.add('opacity-0','pointer-events-none'); }
+  function showToast(message, type = 'info') {
+    const box = document.getElementById('toastBox'), content = document.getElementById('toastContent');
+    let icon = 'info', border = 'border-slate-700 text-slate-100';
+    if (type === 'success') { icon = 'check-circle-2'; border = 'border-emerald-500/50 text-emerald-300'; }
+    else if (type === 'error') { icon = 'alert-circle'; border = 'border-rose-500/50 text-rose-300'; }
+    content.className = 'flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-semibold bg-slate-900 ' + border;
+    content.innerHTML = `<i data-lucide="${icon}" class="w-4 h-4"></i> <span>${escapeHtml(message)}</span>`;
+    refreshIcons();
+    box.classList.remove('opacity-0','pointer-events-none','translate-y-[-120%]');
+    clearTimeout(window._toastT);
+    window._toastT = setTimeout(() => box.classList.add('opacity-0','pointer-events-none','translate-y-[-120%]'), 3000);
+  }
+  function refreshIcons() { if (window.lucide) lucide.createIcons(); }
+
+  function formatDate(iso) { if (!iso) return ''; return new Date(iso).toLocaleDateString('es-ES', { month:'short', day:'numeric' }); }
+  function formatFullDate(str) {
+    const d = str.length === 10 ? parseDate(str) : new Date(str);
+    return d.toLocaleDateString('es-ES', { weekday:'short', day:'numeric', month:'short' });
+  }
+  function formatDateDetailed(iso) { if (!iso) return ''; return new Date(iso).toLocaleDateString('es-ES', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }); }
+  function dayLabel(iso) {
+    if (!iso) return ''; const d = new Date(iso), now = new Date();
+    const s = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((s(now) - s(d)) / 86400000);
+    if (diff === 0) return 'Hoy'; if (diff === 1) return 'Ayer';
+    return d.toLocaleDateString('es-ES', { weekday:'long', day:'numeric', month:'long' });
+  }
+  function relativeDays(iso) {
+    if (!iso) return ''; const d = new Date(iso), now = new Date();
+    const s = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((s(now) - s(d)) / 86400000);
+    if (diff === 0) return 'hoy'; if (diff === 1) return 'hace 1 día';
+    if (diff < 30) return 'hace ' + diff + ' días';
+    const m = Math.round(diff / 30); if (m < 12) return 'hace ' + m + (m === 1 ? ' mes' : ' meses');
+    const y = Math.round(diff / 365); return 'hace ' + y + (y === 1 ? ' año' : ' años');
+  }
+  function escapeHtml(str) {
+    if (!str) return ''; return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+  }
+  </script>
+</body>
+</html>
